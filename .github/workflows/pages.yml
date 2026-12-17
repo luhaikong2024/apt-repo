@@ -13,19 +13,22 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  # 等当前部署完成，避免中断后 Pages 仍占用上一次部署。
+  cancel-in-progress: false
 
 env:
   DEBIAN_FRONTEND: noninteractive
+  # 重新运行时 run_id 不变，按尝试次数区分同一次运行中的站点产物。
+  PAGES_ARTIFACT: github-pages-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   publish:
     runs-on: ubuntu-22.04
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.retry.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install tools
         run: |
@@ -60,11 +63,28 @@ jobs:
           find public/dists -type d | sort
           grep -E '^(Package|Version|Filename):' public/dists/jammy/main/binary-amd64/Packages || true
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: public
 
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Deploy Pages
+        id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
+
+      # Pages 后端可能仍在处理前一次部署。只重试部署，不重复生成或上传。
+      - name: Wait before retrying Pages
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 45
+
+      - name: Retry Pages deployment once
+        id: retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
